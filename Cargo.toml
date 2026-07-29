@@ -1,0 +1,28 @@
+[package]
+name = "audio-dsp-bsd"
+version = "0.3.0"
+edition = "2021"
+license = "BSD-2-Clause"
+rust-version = "1.85"
+description = "RT-safe DSP primitives (mixer, gain/AudioParam, FIR/IIR filters, spectrum analysis) for graph-based real-time audio in Rust"
+repository = "https://github.com/IT-Whistle/audio-dsp-bsd"
+keywords = ["audio", "dsp", "real-time", "mixer", "freebsd"]
+categories = ["multimedia::audio"]
+publish = true
+
+[package.metadata.docs.rs]
+all-features = true
+targets = ["x86_64-unknown-freebsd", "x86_64-unknown-linux-gnu"]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+audio-core-bsd = { path = "../audio-core-bsd", version = "0.1.0" }
+realfft = "3.5"
+
+[dev-dependencies]
+proptest = "1.11.0"
+criterion = "0.5"
+
+[[bench]]
+name = "dsp_perf"
+harness = false

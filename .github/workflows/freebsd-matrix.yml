@@ -1,0 +1,127 @@
+# =============================================================================
+# freebsd-matrix.yml — FreeBSD version matrix CI for audio-dsp-bsd
+# =============================================================================
+# Native FreeBSD `cargo test` across versions, because a Linux host cannot link
+# FreeBSD system libraries for the test binary. Adapted from the openzfs/zfs
+# `zfs-qemu.yml` version-matrix philosophy, using `vmactions/freebsd-vm@v1`
+# (a Rust userspace crate needs no kernel-build / multi-machine pipeline).
+#
+# This is the TESTING-STANDARDS Layer 4 gate (FreeBSD target regression).
+# Matrix (all hard gates):
+#   default = 14.2          (primary target)
+#   quick   = 14.2 + 13.4   (compatibility floor)
+#   full    = 14.2 + 13.4 + 15.1 (latest stable; 15.1-RELEASE passed native test)
+# =============================================================================
+name: freebsd-matrix
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      ci_type:
+        description: "CI type — selects the FreeBSD version matrix"
+        type: choice
+        options: [default, quick, full]
+        default: default
+      specific_version:
+        description: "(optional) Run only this FreeBSD version (e.g. '13.4', '15.1')"
+        type: string
+        required: false
+        default: ""
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test-config:
+    name: Setup
+    runs-on: ubuntu-latest
+    outputs:
+      freebsd_versions: ${{ steps.versions.outputs.versions }}
+      ci_type: ${{ steps.versions.outputs.ci_type }}
+    steps:
+      - id: versions
+        run: |
+          ci_type="${{ github.event.inputs.ci_type || 'default' }}"
+          case "$ci_type" in
+            default) versions='["14.2"]' ;;
+            quick)   versions='["14.2","13.4"]' ;;
+            full)    versions='["14.2","13.4","15.1"]' ;;
+            *) echo "::error::invalid ci_type '$ci_type'"; exit 1 ;;
+          esac
+          specific="${{ github.event.inputs.specific_version || '' }}"
+          if [ -n "$specific" ]; then
+            versions=$(jq -cn --arg v "$specific" '[$v]')
+          fi
+          echo "versions=$versions" | tee -a "$GITHUB_OUTPUT"
+          echo "ci_type=$ci_type"   | tee -a "$GITHUB_OUTPUT"
+
+  freebsd-vm:
+    name: freebsd-${{ matrix.version }}
+    needs: [test-config]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJson(needs.test-config.outputs.freebsd_versions) }}
+    # All versions are hard gates. 15.1-RELEASE passed native testing on the
+    # test node (FreeBSD 15.1-RELEASE-p1).
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: FreeBSD ${{ matrix.version }} — setup + native test
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: ${{ matrix.version }}
+          mem: 4096
+          cpus: 2
+          usesh: true
+          prepare: sh .github/workflows/scripts/freebsd-setup.sh
+          run: |
+            sh .github/workflows/scripts/freebsd-test.sh "${{ needs.test-config.outputs.ci_type }}"
+
+      - name: Collect log marker
+        if: always()
+        run: |
+          mkdir -p artifact-logs
+          {
+            echo "version: ${{ matrix.version }}"
+            echo "ci_type: ${{ needs.test-config.outputs.ci_type }}"
+            echo "job_result: ${{ job.status }}"
+          } > artifact-logs/summary.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: freebsd-${{ matrix.version }}-logs
+          path: artifact-logs/
+          if-no-files-found: ignore
+
+  summary:
+    name: Summary
+    if: always()
+    runs-on: ubuntu-latest
+    needs: [freebsd-vm]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts/
+      - name: Build step summary
+        run: |
+          {
+            echo "## FreeBSD Matrix Results"
+            echo ""
+            echo "| Version | ci_type | Result |"
+            echo "|---------|---------|--------|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for f in artifacts/freebsd-*-logs/summary.txt; do
+            [ -f "$f" ] || continue
+            version=$(grep '^version:' "$f" | cut -d' ' -f2-)
+            ci_type=$(grep '^ci_type:' "$f" | cut -d' ' -f2-)
+            result=$(grep '^job_result:' "$f" | cut -d' ' -f2-)
+            echo "| ${version:-?} | ${ci_type:-?} | ${result:-?} |" >> "$GITHUB_STEP_SUMMARY"
+          done
